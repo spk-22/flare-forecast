@@ -1,0 +1,102 @@
+{
+  "checkpoint_epoch": 4,
+  "val_2024_samples": 2003,
+  "val_2024_positives": 883,
+  "val_2024_rmse": 0.4536,
+  "val_2024_tss": 0.381,
+  "val_2024_tau_opt": 0.73,
+  "test_2025_2026_samples": 1996,
+  "test_2025_2026_positives": 372,
+  "test_positive_rate_pct": 18.637,
+  "solar_bdh_alert_head": {
+    "tss": 0.3661,
+    "hss": 0.3857,
+    "precision": 0.5294,
+    "recall": 0.4597,
+    "f1": 0.4921,
+    "confusion_matrix": {
+      "tn": 1472,
+      "fp": 152,
+      "fn": 201,
+      "tp": 171
+    },
+    "roc_auc": 0.7843,
+    "pr_auc": 0.5279,
+    "rmse_max_flux": 0.4913,
+    "tau_from_val_2024": 0.73
+  },
+  "solar_bdh_flux_rule": {
+    "tss": 0.4127,
+    "hss": 0.2743,
+    "precision": 0.3318,
+    "recall": 0.7661,
+    "f1": 0.463,
+    "confusion_matrix": {
+      "tn": 1050,
+      "fp": 574,
+      "fn": 87,
+      "tp": 285
+    },
+    "roc_auc": 0.7867,
+    "pr_auc": 0.5208,
+    "rmse_max_flux": 0.4913
+  },
+  "baseline_persistence_12h": {
+    "tss": 0.4213,
+    "hss": 0.3508,
+    "precision": 0.4117,
+    "recall": 0.6263,
+    "f1": 0.4968,
+    "confusion_matrix": {
+      "tn": 1291,
+      "fp": 333,
+      "fn": 139,
+      "tp": 233
+    },
+    "roc_auc": 0.7699,
+    "pr_auc": 0.4515
+  },
+  "baseline_logistic_regression": {
+    "tss": 0.3438,
+    "hss": 0.4056,
+    "precision": 0.6489,
+    "recall": 0.3925,
+    "f1": 0.4891,
+    "confusion_matrix": {
+      "tn": 1545,
+      "fp": 79,
+      "fn": 226,
+      "tp": 146
+    },
+    "roc_auc": 0.8087,
+    "pr_auc": 0.5851
+  },
+  "baseline_constant_zero": {
+    "tss": 0.0,
+    "hss": 0.0,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "confusion_matrix": {
+      "tn": 1624,
+      "fp": 0,
+      "fn": 372,
+      "tp": 0
+    }
+  },
+  "sanity_check_shuffled_labels": {
+    "tss": 0.0258,
+    "hss": 0.0272,
+    "precision": 0.2105,
+    "recall": 0.1828,
+    "f1": 0.1957,
+    "confusion_matrix": {
+      "tn": 1369,
+      "fp": 255,
+      "fn": 304,
+      "tp": 68
+    },
+    "roc_auc": 0.5048,
+    "pr_auc": 0.1984
+  }
+}
