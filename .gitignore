@@ -31,10 +31,6 @@ Thumbs.db
 .vscode/
 .idea/
 
-
-data_solexs_hel1os/
-data_goes/
-data_goes_processed/
 venv/
 *.nc
 *.npy
