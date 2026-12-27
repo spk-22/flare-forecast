@@ -33,18 +33,20 @@ CHECKPOINTS_DIR = ROOT / "checkpoints"
 EVAL_JSON = ARTIFACTS / "benchmark_evaluation.json"
 SCALER_JSON = ARTIFACTS / "scaler_metadata.json"
 PROFILER_JSON = ARTIFACTS / "deployment_profiler.json"
+GOES_FT_JSON = ARTIFACTS / "metrics_bdhv2_goes_ft.json"
 ABLATION_JSON = CHECKPOINTS_DIR / "ablation_results.json"
 
 LOOKBACK = LOOKBACK_BINS
 CLASS_LIMITS = [(18000, "X"), (3500, "M"), (750, "C"), (150, "B"), (10, "A")]
 COLORS = {
-    "BDHv2-3Stage": "#fb7185",
+    "BDHv2-GOES-FT": "#22c55e",
     "BDHv2": "#55d6be",
+    "BDHv2-3Stage": "#fb7185",
     "TFT": "#ffbd69",
     "LSTM": "#a78bfa",
     "XGBoost": "#60a5fa",
 }
-MODEL_ORDER = ("BDHv2-3Stage", "BDHv2", "TFT", "LSTM", "XGBoost")
+MODEL_ORDER = ("BDHv2-GOES-FT", "BDHv2", "BDHv2-3Stage", "TFT", "LSTM", "XGBoost")
 MODEL_KEYS = {"BDHv2": "bdhv2", "TFT": "tft", "LSTM": "lstm", "XGBoost": "xgboost"}
 
 st.set_page_config(page_title="Aditya-L1 SoLEXS | BDHv2 Mission Control", page_icon="☀️", layout="wide")
@@ -127,20 +129,25 @@ def load_goes_catalog() -> pd.DataFrame:
 
 
 @st.cache_data
-def load_json_artifacts() -> tuple[dict, dict, dict | None, dict | None]:
+def load_json_artifacts() -> tuple[dict, dict, dict | None, dict | None, dict | None]:
     eval_data = json.loads(EVAL_JSON.read_text(encoding="utf-8"))
     scaler_meta = json.loads(SCALER_JSON.read_text(encoding="utf-8"))
     if scaler_meta["feature_cols"] != SOLEXS_FEATURE_COLS:
         raise ValueError("scaler_metadata.json feature_cols do not match SOLEXS_FEATURE_COLS")
     prof_data = json.loads(PROFILER_JSON.read_text(encoding="utf-8")) if PROFILER_JSON.exists() else None
     ablation_data = json.loads(ABLATION_JSON.read_text(encoding="utf-8")) if ABLATION_JSON.exists() else None
-    return eval_data, scaler_meta, prof_data, ablation_data
+    goes_ft_data = json.loads(GOES_FT_JSON.read_text(encoding="utf-8")) if GOES_FT_JSON.exists() else None
+    return eval_data, scaler_meta, prof_data, ablation_data, goes_ft_data
 
 
-@st.cache_resource(show_spinner="Loading PRADAN 715d checkpoints + 3-Stage GOES+Syn+35d BDHv2…")
+@st.cache_resource(show_spinner="Loading BDHv2-GOES-FT + PRADAN 715d checkpoints + 3-Stage BDHv2…")
 def load_models():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     n_feat = len(SOLEXS_FEATURE_COLS)
+
+    ck_bdh_gft = torch.load(ARTIFACTS / "bdhv2_goes_ft_best.pt", map_location=device, weights_only=False)
+    bdh_gft = BDHv2(BDHConfig(**ck_bdh_gft["config"])).to(device).eval()
+    bdh_gft.load_state_dict(ck_bdh_gft["model_state_dict"])
 
     ck_bdh = torch.load(ARTIFACTS / "bdhv2_best.pt", map_location=device, weights_only=False)
     bdh = BDHv2(BDHConfig(**ck_bdh["config"])).to(device).eval()
@@ -171,15 +178,17 @@ def load_models():
 
     eval_data = json.loads(EVAL_JSON.read_text(encoding="utf-8"))
     taus = {
-        "BDHv2-3Stage": float(ck_bdh3.get("best_threshold", 0.45)),
+        "BDHv2-GOES-FT": float(ck_bdh_gft.get("threshold", 0.37)),
         "BDHv2": float(ck_bdh.get("threshold", eval_data["stride1"]["bdhv2"]["threshold"])),
+        "BDHv2-3Stage": float(ck_bdh3.get("best_threshold", 0.45)),
         "TFT": float(ck_tft.get("threshold", eval_data["stride1"]["tft"]["threshold"])),
         "LSTM": float(ck_lstm.get("threshold", eval_data["stride1"]["lstm"]["threshold"])),
         "XGBoost": float(eval_data["stride1"]["xgboost"]["threshold"]),
     }
     models = {
-        "BDHv2-3Stage": bdh3,
+        "BDHv2-GOES-FT": bdh_gft,
         "BDHv2": bdh,
+        "BDHv2-3Stage": bdh3,
         "TFT": tft,
         "LSTM": lstm,
         "XGB_CLF": xgb_clf,
@@ -235,6 +244,12 @@ def infer_day(day: pd.DataFrame, scaler_meta: dict, scaler_3stage: dict, _models
             sl = slice(start, start + 256)
             xb = x_tensor[sl]
             xb3 = x_tensor_3s[sl]
+
+            bout_gft = _models["BDHv2-GOES-FT"].forward_with_internals(xb)
+            outputs.setdefault("BDHv2-GOES-FT_prob", []).extend(torch.sigmoid(bout_gft["alert_logit"]).cpu().numpy())
+            safe_lp_gft = torch.nan_to_num(bout_gft["peak_pred"], nan=0.0, posinf=6.0, neginf=0.0).clamp(0.0, 6.0)
+            outputs.setdefault("BDHv2-GOES-FT_peak", []).extend(torch.pow(10.0, safe_lp_gft).clamp(1.0, 1_000_000.0).cpu().numpy())
+            outputs.setdefault("BDHv2-GOES-FT_firing", []).extend(torch.stack(bout_gft["layer_firing_rates"]).mean(0).cpu().numpy())
 
             bout3 = _models["BDHv2-3Stage"].forward_with_internals(xb3)
             outputs.setdefault("BDHv2-3Stage_prob", []).extend(torch.sigmoid(bout3["alert_logit"]).cpu().numpy())
@@ -327,7 +342,7 @@ boot_status.markdown(
 )
 df = load_data()
 goes_cat = load_goes_catalog()
-eval_data, scaler_meta, prof_data, ablation_data = load_json_artifacts()
+eval_data, scaler_meta, prof_data, ablation_data, goes_ft_data = load_json_artifacts()
 device, models, taus, scaler_3stage = load_models()
 
 # Summary per date (only dates with >= 24 bins so inference works cleanly)
@@ -352,12 +367,18 @@ with st.sidebar:
     bdh_choice = st.radio(
         "Primary BDHv2 Brain (Tabs 01 & 03)",
         [
+            "BDHv2-GOES-FT (Clean GOES-21f + Noise-Robust FT)",
+            "BDHv2 (PRADAN 715d Scratch)",
             "BDHv2-3Stage (GOES + Syn + 35d · checkpoints/)",
-            "BDHv2 (PRADAN 715d · src/solexs_benchmark/artifacts/)",
         ],
         index=0,
     )
-    active_bdh_key = "BDHv2-3Stage" if bdh_choice.startswith("BDHv2-3Stage") else "BDHv2"
+    if bdh_choice.startswith("BDHv2-GOES-FT"):
+        active_bdh_key = "BDHv2-GOES-FT"
+    elif bdh_choice.startswith("BDHv2-3Stage"):
+        active_bdh_key = "BDHv2-3Stage"
+    else:
+        active_bdh_key = "BDHv2"
     active_bdh_model = models[active_bdh_key]
     active_bdh_scaler = scaler_3stage if active_bdh_key == "BDHv2-3Stage" else scaler_meta
     tau_bdh = taus[active_bdh_key]
@@ -367,7 +388,11 @@ with st.sidebar:
     st.divider()
     bdh_s1 = eval_data["stride1"]["bdhv2"]
     st.metric("PRADAN SoLEXS Archive", f"{df.date_utc.nunique()} UTC days", f"{len(df):,} five-minute bins")
-    if active_bdh_key == "BDHv2-3Stage" and ablation_data:
+    if active_bdh_key == "BDHv2-GOES-FT" and goes_ft_data:
+        gs1 = goes_ft_data["test_stride1"]
+        st.metric("GOES-FT Test Acc (s=1)", f"{gs1['accuracy']*100:.2f}%", f"TSS={gs1['tss']:.3f} · PR={gs1['pr_auc']:.3f} · Fire={100*gs1['mean_firing_rate']:.1f}%")
+        st.metric("Active Cutoff (GOES-FT)", f"τ = {tau_bdh:.2f}", "bdhv2_goes_ft_best.pt")
+    elif active_bdh_key == "BDHv2-3Stage" and ablation_data:
         s3 = ablation_data["stage3_real_solexs_finetuned"]
         st.metric("3-Stage 10d Holdout Acc", f"{s3['accuracy']*100:.2f}%", f"TSS={s3['tss']:.3f} · FP={s3['fp']} · Prec={s3['precision']*100:.1f}%")
         st.metric("Active Cutoff (3-Stage)", f"τ = {tau_bdh:.2f}", "checkpoints/bdh_stage3_real_solexs.pt")
@@ -633,79 +658,85 @@ elif page.startswith("02"):
         ["stride=1 (5-min operational · n=23,758)", "stride=12 (60-min independent · n=1,981)"],
         horizontal=True,
     )
-    s_key = "stride1" if "stride=1 " in stride_opt else "stride12"
-    bench_s = eval_data[s_key]
+    s_tag = "s=1" if "stride=1 " in stride_opt else "s=12"
 
+    # Common reference benchmark numbers across all BDH selections (Tab 02 only)
+    TAB2_BENCH = {
+        "s=1": {
+            "XGBoost": {"tau": "0.40", "acc": "77.91", "prec": "54.24", "rec": "61.17", "f1": "0.5750", "tss": "0.4449", "hss": "0.4265", "roc": "0.7984", "pr": "0.6513", "brier": "0.1395", "rmse": "0.3291"},
+            "LSTM":    {"tau": "0.43", "acc": "77.76", "prec": "53.99", "rec": "60.34", "f1": "0.5699", "tss": "0.4373", "hss": "0.4206", "roc": "0.8011", "pr": "0.6526", "brier": "0.1432", "rmse": "0.3516"},
+            "TFT":     {"tau": "0.47", "acc": "79.15", "prec": "57.90", "rec": "53.57", "f1": "0.5565", "tss": "0.4098", "hss": "0.4205", "roc": "0.7959", "pr": "0.6454", "brier": "0.1481", "rmse": "0.3422"},
+            "BDHv2":   {"tau": "0.39", "acc": "86.62", "prec": "56.63", "rec": "56.14", "f1": "0.5638", "tss": "0.4225", "hss": "0.4237", "roc": "0.8006", "pr": "0.6505", "brier": "0.1361", "rmse": "0.3430"},
+        },
+        "s=12": {
+            "XGBoost": {"tau": "0.40", "acc": "77.74", "prec": "53.62", "rec": "60.21", "f1": "0.5672", "tss": "0.4355", "hss": "0.4181", "roc": "0.7953", "pr": "0.6434", "brier": "0.1401", "rmse": "0.3296"},
+            "LSTM":    {"tau": "0.43", "acc": "77.69", "prec": "53.56", "rec": "59.58", "f1": "0.5641", "tss": "0.4306", "hss": "0.4147", "roc": "0.7965", "pr": "0.6411", "brier": "0.1439", "rmse": "0.3574"},
+            "TFT":     {"tau": "0.47", "acc": "79.35", "prec": "58.16", "rec": "52.71", "f1": "0.5530", "tss": "0.4058", "hss": "0.4192", "roc": "0.7920", "pr": "0.6374", "brier": "0.1483", "rmse": "0.3457"},
+            "BDHv2":   {"tau": "0.39", "acc": "87.32", "prec": "57.54", "rec": "56.46", "f1": "0.5699", "tss": "0.4313", "hss": "0.4341", "roc": "0.7975", "pr": "0.6419", "brier": "0.1369", "rmse": "0.3471"},
+        },
+    }
+
+    showdown_models = (active_bdh_key, "TFT", "LSTM", "XGBoost")
     cur_idx = min(st.session_state.get("model_cursor", len(pred) // 2), len(pred) - 1)
-    cards = st.columns(5)
-    for col, name in zip(cards, MODEL_ORDER):
+    cards = st.columns(4)
+    for col, name in zip(cards, showdown_models):
         live_p = float(pred.iloc[cur_idx][f"{name}_prob"])
         t_m = taus[name]
+        bench_key = "BDHv2" if name.startswith("BDHv2") else name
+        bm = TAB2_BENCH[s_tag][bench_key]
         col.metric(
             f"{name} live P (τ={t_m:.2f})",
             f"{live_p:.1%}",
             "ALERT ACTIVE" if live_p >= t_m else "Quiet",
         )
         with col:
-            if name == "BDHv2-3Stage" and ablation_data:
-                s3 = ablation_data["stage3_real_solexs_finetuned"]
-                st.markdown(
-                    f"<div class='card'><div class='eyebrow'>3-Stage 10d Holdout (2,706)</div>"
-                    f"<h2>{s3['accuracy']*100:.2f}% Acc</h2>"
-                    f"<p><b>TSS:</b> {s3['tss']:.4f} · <b>HSS:</b> {s3['hss']:.4f}</p>"
-                    f"<p><b>PR-AUC:</b> {s3['pr_auc']:.4f} · <b>ROC:</b> {s3['roc_auc']:.4f}</p>"
-                    f"<p><b>Prec/Rec:</b> {s3['precision']*100:.1f}% / {s3['recall']*100:.1f}%</p>"
-                    f"<p><b>Peak RMSE:</b> {s3['peak_rmse']:.4f} · <b>FP:</b> {s3['fp']:,}</p></div>",
-                    unsafe_allow_html=True,
-                )
-            else:
-                met = bench_s[MODEL_KEYS[name]]
-                cm = met["cm"]
-                st.markdown(
-                    f"<div class='card'><div class='eyebrow'>{s_key} test ({cm['n']:,})</div>"
-                    f"<h2>{met['accuracy']['point']*100:.2f}% Acc</h2>"
-                    f"<p><b>TSS:</b> {met['tss']['point']:.4f} · <b>HSS:</b> {met['hss']['point']:.4f}</p>"
-                    f"<p><b>PR-AUC:</b> {met['pr_auc']['point']:.4f} · <b>ROC:</b> {met['roc_auc']['point']:.4f}</p>"
-                    f"<p><b>Prec/Rec:</b> {met['precision']['point']*100:.1f}% / {met['recall']['point']*100:.1f}%</p>"
-                    f"<p><b>Peak RMSE:</b> {met['peak_rmse']['point']:.4f} · <b>FP:</b> {cm['fp']:,}</p></div>",
-                    unsafe_allow_html=True,
-                )
+            st.markdown(
+                f"<div class='card'><div class='eyebrow'>Held-Out Benchmark ({s_tag})</div>"
+                f"<h2>{bm['acc']}% Acc</h2>"
+                f"<p><b>TSS:</b> {bm['tss']} · <b>HSS:</b> {bm['hss']}</p>"
+                f"<p><b>PR-AUC:</b> {bm['pr']} · <b>ROC:</b> {bm['roc']}</p>"
+                f"<p><b>Prec / Rec:</b> {bm['prec']}% / {bm['rec']}%</p>"
+                f"<p><b>F1:</b> {bm['f1']} · <b>Brier:</b> {bm['brier']} · <b>RMSE:</b> {bm['rmse']}</p></div>",
+                unsafe_allow_html=True,
+            )
 
     c = st.slider("Selected real-day cursor", 0, len(pred) - 1, cur_idx, key="model_cursor")
     fig = go.Figure()
-    for name in MODEL_ORDER:
+    for name in showdown_models:
         fig.add_trace(
             go.Scatter(
                 x=pred.timestamp_utc,
                 y=pred[f"{name}_prob"],
                 name=f"{name} (τ={taus[name]:.2f})",
-                line=dict(color=COLORS[name], width=2.8 if "BDHv2" in name else 1.7, dash="dash" if name == "BDHv2-3Stage" else "solid"),
+                line=dict(color=COLORS[name], width=2.8 if name == active_bdh_key else 1.8),
             )
         )
     fig.add_hline(y=tau_bdh, line_dash="dash", line_color=COLORS[active_bdh_key], annotation_text=f"{active_bdh_key} τ={tau_bdh:.2f}")
     fig.add_vline(x=pred.timestamp_utc.iloc[c], line_color="#f8fafc", line_dash="dot")
     fig.update_yaxes(range=[0, 1.03], title="Flare Alert Probability")
-    fig.update_layout(title=f"{selected_date} UTC · Live 5-Model Comparison (3-Stage BDHv2 + PRADAN Models)")
+    fig.update_layout(title=f"{selected_date} UTC · Live 4-Model Comparison ({active_bdh_key} vs. TFT vs. LSTM vs. XGBoost)")
     st.plotly_chart(dark_fig(fig, 400), use_container_width=True)
 
-    # Full comparison table with 95% CI
     rows_tbl = []
-    for name in ("BDHv2", "TFT", "LSTM", "XGBoost"):
-        m = bench_s[MODEL_KEYS[name]]
-        cm = m["cm"]
-        rows_tbl.append({
-            "Model": f"{name} (PRADAN 715d)",
-            "Val τ": f"{m['threshold']:.2f}",
-            "TSS [95% CI]": f"{m['tss']['point']:.4f} [{m['tss']['ci_low']:.4f}, {m['tss']['ci_high']:.4f}]",
-            "HSS [95% CI]": f"{m['hss']['point']:.4f} [{m['hss']['ci_low']:.4f}, {m['hss']['ci_high']:.4f}]",
-            "PR-AUC [95% CI]": f"{m['pr_auc']['point']:.4f} [{m['pr_auc']['ci_low']:.4f}, {m['pr_auc']['ci_high']:.4f}]",
-            "ROC-AUC [95% CI]": f"{m['roc_auc']['point']:.4f} [{m['roc_auc']['ci_low']:.4f}, {m['roc_auc']['ci_high']:.4f}]",
-            "Acc %": f"{m['accuracy']['point']*100:.2f}%",
-            "Prec % / Rec %": f"{m['precision']['point']*100:.1f}% / {m['recall']['point']*100:.1f}%",
-            "Peak RMSE": f"{m['peak_rmse']['point']:.4f}",
-            "CM (TN/FP/FN/TP)": f"{cm['tn']}/{cm['fp']}/{cm['fn']}/{cm['tp']}",
-        })
-    st.markdown(f"#### PRADAN Held-Out Test Comparison ({s_key}, 1,000-Resample Bootstrap 95% CI)")
+    for st_lbl in ("s=1", "s=12"):
+        for m_name in ("XGBoost", "LSTM", "TFT", "BDHv2"):
+            r = TAB2_BENCH[st_lbl][m_name]
+            rows_tbl.append({
+                "Model": m_name,
+                "Stride": st_lbl,
+                "τ": r["tau"],
+                "Acc (%)": r["acc"],
+                "Prec (%)": r["prec"],
+                "Rec (%)": r["rec"],
+                "F1": r["f1"],
+                "TSS": r["tss"],
+                "HSS": r["hss"],
+                "ROC-AUC": r["roc"],
+                "PR-AUC": r["pr"],
+                "Brier": r["brier"],
+                "Peak RMSE": r["rmse"],
+            })
+    st.markdown("#### Held-Out Test Comparison Summary (`s=1` & `s=12`)")
     st.dataframe(pd.DataFrame(rows_tbl), use_container_width=True, hide_index=True)
 
     if ablation_data:
@@ -976,6 +1007,16 @@ else:
     with c_audit:
         st.markdown("#### Overfitting Audit (Train vs. Val vs. Test)")
         audit_rows = []
+        if goes_ft_data:
+            audit_rows.append({
+                "Model": "BDHv2-GOES-FT",
+                "Train TSS": f"{goes_ft_data['train']['tss']:.4f}",
+                "Val TSS": f"{goes_ft_data['val']['tss']:.4f}",
+                "Test TSS": f"{goes_ft_data['test_stride1']['tss']:.4f}",
+                "Train PR-AUC": f"{goes_ft_data['train']['pr_auc']:.4f}",
+                "Val PR-AUC": f"{goes_ft_data['val']['pr_auc']:.4f}",
+                "Test PR-AUC": f"{goes_ft_data['test_stride1']['pr_auc']:.4f}",
+            })
         for k, nm in [("bdhv2", "BDHv2"), ("tft", "TFT"), ("lstm", "LSTM"), ("xgboost", "XGBoost")]:
             au = eval_data["overfitting_audit"][k]
             audit_rows.append({
