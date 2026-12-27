@@ -38,3 +38,5 @@ venv/
 *.gz
 
 data_solexs/
+data_dsolexs_processed/pradan_solexs_1s_raw.parquet
+data_dsolexs_processed/pradan_solexs_60m_dualhead.csv
