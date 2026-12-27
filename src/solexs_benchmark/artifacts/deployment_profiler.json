@@ -1,0 +1,64 @@
+{
+  "bdhv2": {
+    "model": "BDHv2",
+    "params": 908209,
+    "disk_mb": 3.477,
+    "cpu_ms_per_bin": 19.911,
+    "cuda_ms_per_bin": 16.201,
+    "state_complexity": "O(1) constant Hebbian state (O(T) stream compute)",
+    "state_mb_at_T2000": 1.125,
+    "peak_memory_mb_by_T": {
+      "T=24": 1.846,
+      "T=288": 1.212,
+      "T=1000": 1.553,
+      "T=2000": 3.106
+    }
+  },
+  "tft": {
+    "model": "TFT",
+    "params": 618317,
+    "disk_mb": 2.377,
+    "cpu_ms_per_bin": 19.23,
+    "cuda_ms_per_bin": 13.825,
+    "state_complexity": "O(T^2) causal attention matrix",
+    "state_mb_at_T2000": 62.5,
+    "peak_memory_mb_by_T": {
+      "T=24": 0.784,
+      "T=288": 4.582,
+      "T=1000": 35.694,
+      "T=2000": 134.775
+    }
+  },
+  "lstm": {
+    "model": "LSTM",
+    "params": 547628,
+    "disk_mb": 2.095,
+    "cpu_ms_per_bin": 15.032,
+    "cuda_ms_per_bin": 3.267,
+    "state_complexity": "O(1) hidden+cell state",
+    "state_mb_at_T2000": 0.0029,
+    "peak_memory_mb_by_T": {
+      "T=24": 2.491,
+      "T=288": 7.002,
+      "T=1000": 19.227,
+      "T=2000": 36.447
+    }
+  },
+  "xgboost": {
+    "model": "XGBoost",
+    "params": 697,
+    "param_note": "405 clf + 292 reg trees",
+    "disk_mb": 4.292,
+    "cpu_ms_per_bin": 2.878,
+    "cuda_ms_per_bin": null,
+    "state_complexity": "O(1) 24-bin feature buffer",
+    "state_mb_at_T2000": 0.0019,
+    "peak_memory_mb_by_T": {
+      "T=24": 4.294,
+      "T=288": 4.294,
+      "T=1000": 4.294,
+      "T=2000": 4.294
+    }
+  },
+  "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU"
+}
