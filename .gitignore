@@ -37,3 +37,4 @@ venv/
 *.pi
 *.gz
 
+data_solexs/
